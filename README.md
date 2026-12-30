@@ -39,7 +39,7 @@ names on the shared network say where they come from.
 | `staging.env.example`         | Template for `.env` on the staging host                                    |
 | `production.env.example`      | Template for `.env` on the production host                                 |
 | `bin/init-secrets.sh`         | Generates random secrets into `secrets/` and copies the client secrets from `fgv-infra-deploy` (never overwrites existing ones) |
-| `bin/backup-db.sh`            | Dumps the database into `backups/`, pruning dumps older than 14 days       |
+| `bin/backup-db.sh`            | Backs up the database with restic, encrypted, keeping 14 days              |
 
 `COMPOSE_FILE` in `.env` selects the overlays, so plain `docker compose ...` commands work on each host.
 
@@ -211,19 +211,13 @@ newline, e.g. `printf '%s' '<password>' > secrets/SMTP_PASSWORD`.
 
 The database stays in a named volume: copying the files of a running MySQL server doesn't give a consistent
 backup. `bin/backup-db.sh` uses `mysqldump --single-transaction` instead, which is consistent without stopping
-anything. Run it nightly from the host user's crontab (`crontab -e`):
+anything. The dump goes straight into restic, which encrypts it. Schedule it nightly in cron as `fgv-infra-deploy`'s *Backups with restic*
+describes, which also covers the repository and its password. `BACKUP_KEEP_DAYS` sets how many days to keep (default 14).
 
-```
-40 2 * * * /home/<user>/fgv-revival-deploy/bin/backup-db.sh >> /home/<user>/fgv-revival-deploy/backups/backup.log 2>&1
-```
-
-`BACKUP_KEEP_DAYS` sets how many days of dumps to keep (default 14). Copy `backups/` off the host as well, e.g.
-with `rclone` or `rsync`; a backup on the same disk doesn't survive losing the disk.
-
-To restore a dump:
+To restore the latest dump:
 
 ```shell
-gunzip -c backups/<timestamp>/revival-mysql.sql.gz | docker compose exec -T revival-mysql \
+restic dump --tag revival-db --path /revival-mysql.sql latest revival-mysql.sql | docker compose exec -T revival-mysql \
   sh -c 'MYSQL_PWD=$(cat /run/secrets/MYSQL_ROOT_PASSWORD) mysql -uroot "$MYSQL_DATABASE"'
 ```
 
@@ -239,7 +233,7 @@ rm -rf data/api                           # logs
 ```
 
 Then repeat *First start*. Users and their `fgv-revival` roles live in Keycloak and are kept. The secrets in
-`secrets/` and the dumps in `backups/` are kept as well.
+`secrets/` are kept as well.
 
 ## Memory
 
@@ -261,7 +255,7 @@ Staging and production use the same `compose.yaml`; they differ only in `.env`:
 - `.env` copied from `production.env.example`: `DEPLOY_ENV=production`, `API_IMPORT_SAMPLE_DATA=false` and a real SMTP
   relay instead of Mailpit (see *Mail*; the values in the example are placeholders)
 - no sample users: `fgv-infra-deploy`'s `bin/seed-users.sh` refuses to run on production
-- `bin/backup-db.sh` scheduled in cron, with `backups/` copied to off-host storage
+- `bin/backup-db.sh` scheduled in cron (see *Data and backups*)
 - `API_IMAGE` and `WEB_IMAGE` pinned to release versions, e.g. `bloomper/fgv-revival-server:1.0.0`, instead of
   `develop`, so that an update happens only when `.env` changes
 - no Cloudflare: `COMPOSE_FILE` leaves out `compose.tunnel.yaml`, `secrets/cloudflared.env` stays empty, and there
